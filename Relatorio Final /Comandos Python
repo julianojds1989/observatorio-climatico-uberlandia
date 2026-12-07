@@ -1,1 +1,204 @@
 
+
+
+# Execute esta célula uma vez caso alguma biblioteca ainda não esteja instalada.
+%pip install -q pandas openpyxl plotly ipywidgets
+
+
+from pathlib import Path
+
+import pandas as pd
+import plotly.express as px
+import ipywidgets as widgets
+from IPython.display import display, Markdown, HTML
+
+NOME_PLANILHA = "Observatorio_Uberlandia_dados_tratados.xlsx"
+candidatos = [
+    Path.cwd() / "outputs" / NOME_PLANILHA,
+    Path.cwd().parent / "outputs" / NOME_PLANILHA,
+    Path.cwd().parent.parent / "outputs" / NOME_PLANILHA,
+]
+ARQUIVO = Path(
+    r"C:\Users\P3_09\Documents\Codex\2026-12-07\ba\outputs\Observatorio_Uberlandia_dados_tratados.xlsx"
+)
+
+if not ARQUIVO.is_file():
+    raise FileNotFoundError(f"Planilha não encontrada: {ARQUIVO}")
+
+print(f"Planilha selecionada: {ARQUIVO}")
+
+
+# Lê os dados limpos e o feedback opcional da planilha.
+excel = pd.ExcelFile(ARQUIVO, engine="openpyxl")
+aba_clima = next(
+    (nome for nome in ("Dados_Limpos", "WeatherClean") if nome in excel.sheet_names),
+    None,
+)
+if aba_clima is None:
+    raise ValueError("A planilha precisa conter a aba Dados_Limpos ou WeatherClean.")
+
+pular_linhas = 4 if aba_clima == "Dados_Limpos" else 0
+clima = pd.read_excel(excel, sheet_name=aba_clima, skiprows=pular_linhas)
+clima.columns = [str(c).strip() for c in clima.columns]
+colunas = [
+    "Data", "Localidade", "Temperatura_max_C", "Temperatura_min_C",
+    "Precipitacao_mm", "Dia_chuvoso",
+]
+faltantes = [c for c in colunas if c not in clima.columns]
+if faltantes:
+    raise ValueError("Colunas climáticas ausentes: " + ", ".join(faltantes))
+
+clima = clima[colunas].copy()
+clima["Data"] = pd.to_datetime(clima["Data"], errors="coerce")
+for coluna in colunas[2:]:
+    clima[coluna] = pd.to_numeric(clima[coluna], errors="coerce")
+clima = clima.dropna(subset=["Data"]).sort_values("Data").reset_index(drop=True)
+
+aba_feedback = next(
+    (nome for nome in ("Feedback_Simulado", "FeedbackSimulado") if nome in excel.sheet_names),
+    None,
+)
+if aba_feedback:
+    linhas_feedback = 6 if aba_feedback == "Feedback_Simulado" else 0
+    feedback = pd.read_excel(excel, sheet_name=aba_feedback, skiprows=linhas_feedback)
+    feedback = feedback.loc[:, ~feedback.columns.astype(str).str.startswith("Unnamed:")]
+    feedback.columns = [str(c).strip() for c in feedback.columns]
+else:
+    feedback = None
+
+display(clima.head())
+print(f"{len(clima)} registros · {clima['Data'].min():%d/%m/%Y} a {clima['Data'].max():%d/%m/%Y}")
+
+
+datas = clima["Data"].dt.date.drop_duplicates().tolist()
+opcoes = [(d.strftime("%d/%m/%Y"), d) for d in datas]
+seletor = widgets.SelectionRangeSlider(
+    options=opcoes,
+    index=(0, len(opcoes) - 1),
+    description="Período:",
+    continuous_update=False,
+    layout=widgets.Layout(width="95%"),
+    style={"description_width": "initial"},
+)
+
+def atualizar_painel(periodo):
+    inicio, fim = periodo
+    dados = clima[clima["Data"].dt.date.between(inicio, fim)].copy()
+    if dados.empty:
+        display(Markdown("Não há registros nesse período."))
+        return
+
+    maior_temp = dados.loc[dados["Temperatura_max_C"].idxmax()]
+    maior_chuva = dados.loc[dados["Precipitacao_mm"].idxmax()]
+    dias_chuvosos = int((dados["Precipitacao_mm"] > 0).sum())
+    display(Markdown(
+        f"**Período:** {inicio:%d/%m/%Y} a {fim:%d/%m/%Y} · "
+        f"**Registros:** {len(dados)}"
+    ))
+    display(HTML(
+        f'<div style="display:flex;gap:12px;flex-wrap:wrap">'
+        f'<div style="padding:12px 18px;background:#eef4f7;border-radius:8px"><b>Maior máxima</b><br>{maior_temp.Temperatura_max_C:.1f} °C · {maior_temp.Data:%d/%m/%Y}</div>'
+        f'<div style="padding:12px 18px;background:#eef4f7;border-radius:8px"><b>Maior chuva diária</b><br>{maior_chuva.Precipitacao_mm:.1f} mm · {maior_chuva.Data:%d/%m/%Y}</div>'
+        f'<div style="padding:12px 18px;background:#eef4f7;border-radius:8px"><b>Chuva no período</b><br>{dados.Precipitacao_mm.sum():.1f} mm</div>'
+        f'<div style="padding:12px 18px;background:#eef4f7;border-radius:8px"><b>Dias com chuva</b><br>{dias_chuvosos}</div>'
+        f'</div>'
+    ))
+
+    temperaturas = dados.melt(
+        id_vars="Data",
+        value_vars=["Temperatura_max_C", "Temperatura_min_C"],
+        var_name="Medida",
+        value_name="Temperatura (°C)",
+    )
+    temperaturas["Medida"] = temperaturas["Medida"].map(
+        {"Temperatura_max_C": "Máxima", "Temperatura_min_C": "Mínima"}
+    )
+    fig_temp = px.line(
+        temperaturas, x="Data", y="Temperatura (°C)", color="Medida",
+        markers=True,
+        color_discrete_map={"Máxima": "#D95F4B", "Mínima": "#3977A8"},
+        labels={"Data": "Data", "Medida": "Série"},
+        title="Temperaturas máximas e mínimas por dia",
+    )
+    fig_temp.update_layout(
+        height=420, hovermode="x unified", legend_title_text="",
+        yaxis_title="Temperatura (°C)", xaxis_title="",
+        margin=dict(l=15, r=15, t=55, b=15),
+    )
+    fig_temp.update_xaxes(tickformat="%d/%m")
+    display(fig_temp)
+
+    fig_chuva = px.bar(
+        dados, x="Data", y="Precipitacao_mm",
+        labels={"Data": "Data", "Precipitacao_mm": "Precipitação (mm)"},
+        color_discrete_sequence=["#3485A8"],
+        hover_data={"Temperatura_max_C": ":.1f", "Temperatura_min_C": ":.1f"},
+        title="Precipitação diária",
+    )
+    fig_chuva.update_layout(
+        height=420, yaxis_title="Precipitação (mm)", xaxis_title="",
+        margin=dict(l=15, r=15, t=55, b=15),
+    )
+    fig_chuva.update_xaxes(tickformat="%d/%m")
+    display(fig_chuva)
+
+inicio, fim = datas[0], datas[-1]
+atualizar_painel((inicio, fim))
+
+
+
+def exibir_tabela(periodo):
+    inicio, fim = periodo
+    tabela = clima[clima["Data"].dt.date.between(inicio, fim)].copy()
+    tabela["Data"] = tabela["Data"].dt.strftime("%d/%m/%Y")
+    display(tabela.rename(columns={
+        "Temperatura_max_C": "Máxima (°C)",
+        "Temperatura_min_C": "Mínima (°C)",
+        "Precipitacao_mm": "Chuva (mm)",
+        "Dia_chuvoso": "Dia chuvoso",
+    }))
+
+saida_tabela = widgets.interactive_output(exibir_tabela, {"periodo": seletor})
+display(saida_tabela)
+
+
+if feedback is None or feedback.empty:
+    print("feedback.")
+else:
+    display(Markdown(
+        "**Dados  — representam pesquisa ou entrevistas.**"
+    ))
+    coluna_clareza = next(
+        (c for c in feedback.columns if c.startswith("Clareza")), None
+    )
+    if coluna_clareza and "Tema" in feedback.columns:
+        dados_grafico = feedback.assign(
+        _clareza=pd.to_numeric(feedback[coluna_clareza], errors="coerce")
+    )
+
+    por_tema = (
+        dados_grafico.groupby("Tema", as_index=False)
+        .agg(
+            Clareza_media=("_clareza", "mean"),
+            Respostas=("Tema", "size"),
+        )
+    )
+
+    fig_feedback = px.bar(
+        por_tema,
+        x="Clareza_media",
+        y="Tema",
+        orientation="h",
+        text="Clareza_media",
+        hover_data={"Respostas": True},
+        color_discrete_sequence=["#C28E2C"],
+        title="Clareza média por tema",
+        labels={
+            "Clareza_media": "Clareza média (1 a 5)",
+            "Tema": "Tema",
+            "Respostas": "Respostas ",
+        },
+    )
+    fig_feedback.update_traces(texttemplate="%{x:.1f}", textposition="outside")
+    fig_feedback.update_xaxes(range=[0, 5])
+    display(fig_feedback)
